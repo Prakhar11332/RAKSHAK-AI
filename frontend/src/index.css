@@ -1,0 +1,249 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-asphalt: #1A1C1E;
+  --bg-card: #25282B;
+  --border-asphalt: #34383C;
+  --text-lane: #F1EEE3;
+  --nh-green: #00633C;
+  --centre-yellow: #F5B800;
+  --kerb-red: #C4161C;
+  --hazard-orange: #E8650A;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-asphalt);
+  color: var(--text-lane);
+  font-family: 'Overpass', 'Noto Sans Devanagari', 'Noto Sans Oriya', system-ui, sans-serif;
+}
+
+/* Subtle SVG fractalNoise asphalt grain at ~4% opacity */
+.asphalt-surface {
+  position: relative;
+  min-height: 100vh;
+  background-color: var(--bg-asphalt);
+}
+
+.asphalt-surface::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.04;
+  z-index: 0;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='1'/%3E%3C/svg%3E");
+}
+
+.asphalt-surface > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* Highway signboard panel styles: solid fill + thin inset off-white border, 4-6px radius */
+.sign-panel {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-asphalt);
+  box-shadow: inset 0 0 0 1px rgba(241, 238, 227, 0.22);
+  border-radius: 5px;
+}
+
+.sign-board-green {
+  background-color: var(--nh-green);
+  color: var(--text-lane);
+  border: 2px solid var(--nh-green);
+  box-shadow: inset 0 0 0 2px var(--text-lane);
+  border-radius: 5px;
+}
+
+.sign-board-yellow {
+  background-color: var(--centre-yellow);
+  color: var(--bg-asphalt);
+  border: 2px solid var(--centre-yellow);
+  box-shadow: inset 0 0 0 2px var(--bg-asphalt);
+  border-radius: 5px;
+}
+
+.sign-board-red {
+  background-color: var(--kerb-red);
+  color: var(--text-lane);
+  border: 2px solid var(--kerb-red);
+  box-shadow: inset 0 0 0 2px var(--text-lane);
+  border-radius: 5px;
+}
+
+.sign-board-orange {
+  background-color: var(--hazard-orange);
+  color: var(--bg-asphalt);
+  border: 2px solid var(--hazard-orange);
+  box-shadow: inset 0 0 0 2px var(--bg-asphalt);
+  border-radius: 5px;
+}
+
+.sign-label {
+  font-family: 'Overpass', 'Noto Sans Devanagari', 'Noto Sans Oriya', sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-weight: 700;
+}
+
+.gauge-num {
+  font-family: 'Barlow Condensed', 'Overpass', sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.data-mono {
+  font-family: 'Overpass Mono', monospace;
+}
+
+/* RoadScene animations */
+@keyframes centreLineScroll {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -120;
+  }
+}
+
+@keyframes kerbFlash {
+  0%, 49% {
+    fill: var(--kerb-red);
+  }
+  50%, 100% {
+    fill: var(--text-lane);
+  }
+}
+
+@keyframes hazardBlink {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0.15;
+  }
+}
+
+@keyframes impactFlash {
+  0% {
+    opacity: 0.92;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes speedBreakerSweep {
+  0% {
+    transform: translateY(-135px) scaleX(0.45);
+    opacity: 0.3;
+  }
+  60% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(155px) scaleX(1.15);
+    opacity: 0.9;
+  }
+}
+
+@keyframes carHop {
+  0%, 35%, 100% {
+    transform: translateY(0px);
+  }
+  52% {
+    transform: translateY(-14px);
+  }
+  68% {
+    transform: translateY(3px);
+  }
+  82% {
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes rainFall {
+  from {
+    transform: translateY(-25px) translateX(6px);
+  }
+  to {
+    transform: translateY(25px) translateX(-6px);
+  }
+}
+
+@keyframes routeDashFlow {
+  from {
+    stroke-dashoffset: 36;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.road-centre-animate {
+  animation: centreLineScroll var(--road-duration, 1.2s) linear infinite;
+}
+
+.road-centre-paused {
+  animation-play-state: paused;
+}
+
+.kerb-flash {
+  animation: kerbFlash 0.55s linear infinite;
+}
+
+.hazard-blink {
+  animation: hazardBlink 0.7s linear infinite;
+}
+
+.impact-flash-once {
+  animation: impactFlash 0.6s ease-out 1 forwards;
+}
+
+.hump-sweep {
+  animation: speedBreakerSweep 1.8s linear infinite;
+}
+
+.car-hop {
+  animation: carHop 1.8s ease-in-out infinite;
+}
+
+.rain-streaks {
+  animation: rainFall 0.45s linear infinite;
+}
+
+.route-dash-animate {
+  animation: routeDashFlow 1.1s linear infinite;
+}
+
+/* Respect prefers-reduced-motion: render static highway scene */
+@media (prefers-reduced-motion: reduce) {
+  .road-centre-animate,
+  .kerb-flash,
+  .hazard-blink,
+  .impact-flash-once,
+  .hump-sweep,
+  .car-hop,
+  .rain-streaks,
+  .route-dash-animate {
+    animation: none !important;
+  }
+}
+
+/* Dark Leaflet container adjustments */
+.leaflet-container {
+  background: #1A1C1E !important;
+  font-family: 'Overpass', sans-serif !important;
+}
+
+.leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(86%) contrast(94%) grayscale(35%);
+}
