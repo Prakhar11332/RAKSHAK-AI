@@ -48,7 +48,7 @@ rakshak-ai/
 │   ├── package.json
 │   └── src/
 │       ├── components/             # HighwaySidebar (KM stones), TopStateStepper, RoadScene
-│       └── pages/                  # /monitor, /dispatch, /triage, /benchmarks
+│       └── pages/                  # /monitor, /dispatch, /triage, /benchmarks, /er-console
 ├── core/
 │   ├── __init__.py
 │   ├── pre_crash_risk.py           # Stage 1A: Physics Baseline (TTC + v^2/2ug) + LightGBM Calibrator + YOLO

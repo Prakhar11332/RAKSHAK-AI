@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
+import { speakText, stopSpeaking } from '../utils/audioAlerts.js'
 
 function interpolateRoute(coords, progress) {
   if (!coords || coords.length === 0) return [20.2896, 85.8624]
@@ -318,7 +319,25 @@ export default function DispatchPage({ routing, safety, alert, scenario }) {
         </div>
 
         <div className="sign-panel p-4 space-y-3">
-          <div className="sign-label text-xs text-centreyellow">SIMULATED VOICE TTS DISPATCH SCRIPT</div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="sign-label text-xs text-centreyellow">SIMULATED VOICE TTS DISPATCH SCRIPT</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => speakText(alert.voice_tts_script, 'en')}
+                className="sign-board-green px-2.5 py-1 sign-label text-[10px]"
+              >
+                PLAY 108 TTS
+              </button>
+              <button
+                type="button"
+                onClick={stopSpeaking}
+                className="sign-panel px-2 py-1 sign-label text-[10px] text-lane/80"
+              >
+                STOP
+              </button>
+            </div>
+          </div>
           <p className="bg-asphalt border border-asphalt-border rounded-sign p-3 text-xs text-lane/90 leading-relaxed">
             {alert.voice_tts_script}
           </p>

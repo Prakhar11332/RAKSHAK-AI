@@ -144,8 +144,20 @@ def _get_audio_classifier() -> Optional[Any]:
     return _AUDIO_MODEL
 
 
+def _pick_col(fieldnames: List[str], candidates: List[str]) -> Optional[str]:
+    lower_map = {c.strip().lower(): c for c in fieldnames}
+    for cand in candidates:
+        if cand.lower() in lower_map:
+            return lower_map[cand.lower()]
+    return None
+
+
 def parse_imu_csv(csv_path: str) -> Dict[str, Any]:
-    """Parse a 100 Hz IMU CSV file into peak G-force, delta-v, roll/pitch angles, and immobility."""
+    """
+    Parse a 100 Hz IMU CSV file into peak G-force, delta-v, roll/pitch angles, and immobility.
+    Supports both RAKSHAK-AI schema (time_s, acc_x_g, acc_y_g, acc_z_g, ...) and standard
+    smartphone sensor-logger exports (Time (s), gFx/gFy/gFz, ax/ay/az in m/s^2).
+    """
     times: List[float] = []
     ax_list: List[float] = []
     ay_list: List[float] = []
@@ -154,16 +166,43 @@ def parse_imu_csv(csv_path: str) -> Dict[str, Any]:
     pitch_rates: List[float] = []
     speeds: List[float] = []
 
-    with open(csv_path, "r", encoding="utf-8") as f:
+    with open(csv_path, "r", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
-        for row in reader:
-            times.append(float(row["time_s"]))
-            ax_list.append(float(row["acc_x_g"]))
-            ay_list.append(float(row["acc_y_g"]))
-            az_list.append(float(row["acc_z_g"]))
-            roll_rates.append(abs(float(row["gyro_roll_dps"])))
-            pitch_rates.append(abs(float(row["gyro_pitch_dps"])))
-            speeds.append(float(row["speed_kmh"]))
+        fields = reader.fieldnames or []
+        t_col = _pick_col(fields, ["time_s", "time", "time (s)", "seconds_elapsed"])
+        ax_col = _pick_col(fields, ["acc_x_g", "gfx", "ax_g", "x (g)"])
+        ay_col = _pick_col(fields, ["acc_y_g", "gfy", "ay_g", "y (g)"])
+        az_col = _pick_col(fields, ["acc_z_g", "gfz", "az_g", "z (g)"])
+
+        # Fallback to m/s^2 linear/total acceleration columns if G columns absent
+        accel_in_mps2 = False
+        if not (ax_col and ay_col and az_col):
+            ax_col = _pick_col(fields, ["ax", "acc_x", "acceleration x (m/s^2)", "x"])
+            ay_col = _pick_col(fields, ["ay", "acc_y", "acceleration y (m/s^2)", "y"])
+            az_col = _pick_col(fields, ["az", "acc_z", "acceleration z (m/s^2)", "z"])
+            accel_in_mps2 = True
+
+        roll_col = _pick_col(fields, ["gyro_roll_dps", "wx", "gyro_x", "gx"])
+        pitch_col = _pick_col(fields, ["gyro_pitch_dps", "wy", "gyro_y", "gy"])
+        spd_col = _pick_col(fields, ["speed_kmh", "speed (km/h)", "speed"])
+
+        for idx, row in enumerate(reader):
+            times.append(float(row[t_col]) if t_col and row.get(t_col) else idx * 0.01)
+            raw_x = float(row[ax_col]) if ax_col and row.get(ax_col) else 0.0
+            raw_y = float(row[ay_col]) if ay_col and row.get(ay_col) else 0.0
+            raw_z = float(row[az_col]) if az_col and row.get(az_col) else (9.81 if accel_in_mps2 else 1.0)
+            if accel_in_mps2:
+                raw_x, raw_y, raw_z = raw_x / 9.81, raw_y / 9.81, raw_z / 9.81
+            ax_list.append(raw_x)
+            ay_list.append(raw_y)
+            az_list.append(raw_z)
+            roll_rates.append(abs(float(row[roll_col])) if roll_col and row.get(roll_col) else 0.0)
+            pitch_rates.append(abs(float(row[pitch_col])) if pitch_col and row.get(pitch_col) else 0.0)
+            if spd_col and row.get(spd_col):
+                speeds.append(float(row[spd_col]))
+
+    if not ax_list:
+        return {"peak_g": 0.0, "planar_peak_g": 0.0, "delta_v_kmh": 0.0, "roll_deg": 0.0, "pitch_deg": 0.0, "post_crash_immobile_s": 0.0, "impact_duration_ms": 0.0, "airbag_trigger": False}
 
     ax = np.array(ax_list)
     ay = np.array(ay_list)
@@ -172,15 +211,22 @@ def parse_imu_csv(csv_path: str) -> Dict[str, Any]:
     planar_g = np.sqrt(ax ** 2 + ay ** 2)
 
     dt = float(np.median(np.diff(times))) if len(times) > 1 else 0.01
+    dt = max(0.001, min(0.2, dt))
     roll_deg = float(np.sum(roll_rates) * dt * 0.55)
     pitch_deg = float(np.sum(pitch_rates) * dt * 0.55)
 
-    v_start = float(np.mean(speeds[:20])) if len(speeds) >= 20 else (speeds[0] if speeds else 0.0)
-    v_end = float(np.mean(speeds[-40:])) if len(speeds) >= 40 else (speeds[-1] if speeds else 0.0)
-    delta_v = max(0.0, v_start - v_end)
+    if speeds:
+        v_start = float(np.mean(speeds[:20])) if len(speeds) >= 20 else speeds[0]
+        v_end = float(np.mean(speeds[-40:])) if len(speeds) >= 40 else speeds[-1]
+        delta_v = max(0.0, v_start - v_end)
+        immobile_samples = sum(1 for s in speeds[len(speeds) // 2 :] if s < 2.5)
+        post_crash_immobile_s = immobile_samples * dt * 8.0
+    else:
+        # Estimate delta-v from horizontal planar deceleration integral when GPS speed column absent
+        delta_v = round(float(np.sum(np.maximum(0.0, planar_g - 1.2)) * 9.81 * dt * 3.6), 1)
+        tail_g = total_g[len(total_g) // 2 :]
+        post_crash_immobile_s = 12.0 if (len(tail_g) > 10 and float(np.std(tail_g)) < 0.12 and delta_v >= 15.0) else 0.0
 
-    immobile_samples = sum(1 for s in speeds[len(speeds) // 2 :] if s < 2.5)
-    post_crash_immobile_s = immobile_samples * dt * 8.0  # scaled window for scenario horizon
     peak_val = float(np.max(total_g))
     high_g_samples = int(np.sum(total_g > max(1.5, 0.5 * peak_val)))
     impact_duration_ms = round(high_g_samples * dt * 1000.0, 1)

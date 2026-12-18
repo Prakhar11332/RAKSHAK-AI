@@ -30,6 +30,7 @@ TRIAGE_TEMPLATES: Dict[str, Dict[str, Any]] = {
         "disability_unconscious": "D (Disability/Neuro): Victim is unresponsive (AVPU: P/U). Place in careful log-roll recovery position ONLY if vomiting/airway risk; otherwise stabilize head & neck inline.",
         "disability_conscious": "D (Disability/Neuro): Victim is responsive (AVPU: A/V). Reassure victim that 108 ambulance is on the way; ask if they have neck pain or numbness.",
         "exposure_protect": "E (Exposure/Scene): Turn on hazard lights, place reflective warning 30m behind crash on NH-16, and prevent crowd from lifting victim improperly.",
+        "good_samaritan_shield": "Good Samaritan Law (Sec. 134A, Motor Vehicles Amendment Act): Helpers have zero civil/criminal liability and cannot be forced by police or hospitals to pay bills or stay as witnesses.",
     },
     "hi": {
         "language_name": "हिन्दी (Hindi)",
@@ -42,6 +43,7 @@ TRIAGE_TEMPLATES: Dict[str, Dict[str, Any]] = {
         "disability_unconscious": "D (चेतना): घायल व्यक्ति बेहोश है। उल्टी होने पर ही सावधानी से करवट दिलाएं, अन्यथा सिर और गर्दन को बिल्कुल स्थिर रखें।",
         "disability_conscious": "D (चेतना): घायल व्यक्ति होश में है। उन्हें शांत रखें कि 108 एम्बुलेंस आ रही है और गर्दन या कमर में दर्द के बारे में पूछें।",
         "exposure_protect": "E (सुरक्षा): सड़क पर दूसरी गाड़ियों को रोकने के लिए हैजर्ड लाइट जलाएं और भीड़ को घायल को गलत तरीके से उठाने से रोकें।",
+        "good_samaritan_shield": "गुड समैरिटन कानून (मोटर वाहन संशोधन अधिनियम धारा 134A): मदद करने वाले नागरिक पर कोई कानूनी या अस्पताल बिल की जिम्मेदारी नहीं होती; पुलिस आपको जबरदस्ती नहीं रोक सकती।",
     },
     "or": {
         "language_name": "ଓଡ଼ିଆ (Odia)",
@@ -54,6 +56,7 @@ TRIAGE_TEMPLATES: Dict[str, Dict[str, Any]] = {
         "disability_unconscious": "D (ଚେତନା): ଆହତ ଅଚେତ ଅଛନ୍ତି। ବାନ୍ତି ହେଲେ ହିଁ ସାବଧାନତାର ସହ କଡ଼େଇ ଦିଅନ୍ତୁ, ନଚେତ୍ ମୁଣ୍ଡ ଓ ବେକକୁ ସ୍ଥିର ରଖନ୍ତୁ।",
         "disability_conscious": "D (ଚେତନା): ଆହତ ସଚେତନ ଅଛନ୍ତି। ୧୦୮ ଆମ୍ବୁଲାନ୍ସ ଆସୁଛି ବୋଲି ଆଶ୍ୱାସନା ଦିଅନ୍ତୁ ଏବଂ ବେକ ବା ଅଣ୍ଟାରେ ଯନ୍ତ୍ରଣା ଅଛି କି ପଚାରନ୍ତୁ।",
         "exposure_protect": "E (ସୁରକ୍ଷା): ହାଇୱେରେ ହାଜାର୍ଡ ଲାଇଟ୍ ଜଳାନ୍ତୁ ଏବଂ ଭିଡ଼କୁ ଆହତଙ୍କୁ ଭୁଲ୍ ଭାବରେ ଟେକିବାକୁ ଦିଅନ୍ତୁ ନାହିଁ।",
+        "good_samaritan_shield": "ଗୁଡ୍ ସାମାରିଟାନ୍ ଆଇନ (ଧାରା 134A): ଦୁର୍ଘଟଣାଗ୍ରସ୍ତଙ୍କୁ ସାହାଯ୍ୟ କରୁଥିବା ବ୍ୟକ୍ତିଙ୍କ ଉପରେ କୌଣସି ପୋଲିସ୍ ମାମଲା ବା ହସ୍ପିଟାଲ୍ ଖର୍ଚ୍ଚର ଦାୟିତ୍ୱ ନାହିଁ।",
     },
 }
 
@@ -201,6 +204,7 @@ def run_bystander_triage(
         "active_bleeding": has_bleeding,
         "visual_assessment": visual,
         "abcde_steps": steps,
+        "good_samaritan_shield": tpl["good_samaritan_shield"],
         "medical_disclaimer": "Demonstration only, not medical advice. Always call 108 / qualified medical personnel.",
         "english_dispatcher_summary": (
             f"Acuity={triage_acuity}, AVPU={'U' if is_unconscious else 'A'}, "

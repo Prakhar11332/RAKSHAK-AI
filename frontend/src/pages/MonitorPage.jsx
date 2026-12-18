@@ -279,6 +279,9 @@ export default function MonitorPage({
           <label className="text-xs space-y-1.5">
             <span className="sign-label text-[11px] text-lane/80 block">Upload 100Hz IMU Log (CSV)</span>
             <input type="file" accept=".csv,text/csv" onChange={(e) => handleFusionUpload(e, 'imu')} className="block w-full text-xs text-lane/80" />
+            <span className="data-mono text-[10px] text-lane/60 block">
+              Supports RAKSHAK CSV or smartphone sensor loggers (Time (s), gFx/gFy/gFz, ax/ay/az)
+            </span>
           </label>
         </div>
       </div>

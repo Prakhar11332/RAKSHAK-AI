@@ -7,11 +7,16 @@ import MonitorPage from './pages/MonitorPage.jsx'
 import DispatchPage from './pages/DispatchPage.jsx'
 import TriagePage from './pages/TriagePage.jsx'
 import BenchmarksPage from './pages/BenchmarksPage.jsx'
+import ErConsolePage from './pages/ErConsolePage.jsx'
+import { playCrashImpactChime, playPreCrashAlarm } from './utils/audioAlerts.js'
 
 export default function App() {
   const [scenarios, setScenarios] = useState([])
   const [selectedScenarioId, setSelectedScenarioId] = useState('monsoon_highway_rear_end')
   const [language, setLanguage] = useState('en')
+  const [trafficMode, setTrafficMode] = useState('free_flow')
+  const [audioEnabled, setAudioEnabled] = useState(true)
+  const [erQueueCount, setErQueueCount] = useState(0)
   const [hospitalFlags, setHospitalFlags] = useState({
     aiims_icu_full: false,
     care_ct_down: false,
@@ -34,20 +39,27 @@ export default function App() {
     return Object.keys(out).length ? out : null
   }
 
-  useEffect(() => {
-    api.getScenarios().then(setScenarios).catch((err) => setError(err.message))
-  }, [])
+  function refreshErCount() {
+    api
+      .getErQueue()
+      .then((res) => setErQueueCount((res.queue || []).filter((i) => !i.bed_locked).length))
+      .catch(() => {})
+  }
 
   useEffect(() => {
-    let cancelled = false
+    api.getScenarios().then(setScenarios).catch((err) => setError(err.message))
+    refreshErCount()
+  }, [])
+
+  function loadScenarioPipeline(preserveState = false) {
     api
       .runPipeline({
         scenario_id: selectedScenarioId,
         language,
+        traffic_mode: trafficMode,
         hospital_overrides: buildHospitalOverrides(hospitalFlags),
       })
       .then((res) => {
-        if (cancelled) return
         setPipeline(res)
         setOverrides({
           speed_kmh: res.scenario.vehicle.speed_kmh,
@@ -58,22 +70,38 @@ export default function App() {
           road_surface: res.scenario.environment.road_surface,
           vehicle_class: res.scenario.vehicle.vehicle_class,
         })
-        if (res.stage1b_crash_fusion.crash_confirmed) {
-          setKernelState('CRASH CONFIRMED')
-          setRemainingSeconds(10)
-        } else if (['HIGH', 'CRITICAL'].includes(res.stage1a_pre_crash.risk_level)) {
-          setKernelState('PRE-CRASH WARNING')
-          setRemainingSeconds(10)
-        } else {
-          setKernelState('MONITORING')
-          setRemainingSeconds(10)
+        if (!preserveState) {
+          if (res.stage1b_crash_fusion.crash_confirmed) {
+            setKernelState('CRASH CONFIRMED')
+            setRemainingSeconds(10)
+          } else if (['HIGH', 'CRITICAL'].includes(res.stage1a_pre_crash.risk_level)) {
+            setKernelState('PRE-CRASH WARNING')
+            setRemainingSeconds(10)
+          } else {
+            setKernelState('MONITORING')
+            setRemainingSeconds(10)
+          }
         }
       })
       .catch((err) => setError(err.message))
-    return () => {
-      cancelled = true
+  }
+
+  useEffect(() => {
+    loadScenarioPipeline(false)
+  }, [selectedScenarioId])
+
+  useEffect(() => {
+    if (pipeline) loadScenarioPipeline(true)
+  }, [hospitalFlags, trafficMode])
+
+  // Audio cue on state transitions
+  useEffect(() => {
+    if (kernelState === 'PRE-CRASH WARNING') {
+      playPreCrashAlarm(audioEnabled)
+    } else if (kernelState === 'CRASH CONFIRMED') {
+      playCrashImpactChime(audioEnabled)
     }
-  }, [selectedScenarioId, hospitalFlags])
+  }, [kernelState, audioEnabled])
 
   // 10-second cancel countdown timer
   useEffect(() => {
@@ -90,7 +118,6 @@ export default function App() {
     return () => clearInterval(timer)
   }, [kernelState])
 
-  // Re-evaluate Stage 1A + Stage 1B + Safety + Routing + Dispatch when interactive sliders change
   async function recomputeWithOverrides(nextOverrides, customImu = null) {
     if (!pipeline) return
     const sc = pipeline.scenario
@@ -150,6 +177,7 @@ export default function App() {
       requires_ct_scan: saf.requires_ct_scan,
       requires_blood_bank: saf.requires_blood_bank,
       weather: nextOverrides.weather,
+      traffic_mode: trafficMode,
       hospital_overrides: buildHospitalOverrides(hospitalFlags),
     })
 
@@ -214,7 +242,7 @@ export default function App() {
     })
   }
 
-  // Sync alert dispatch when state reaches DISPATCHED or is cancelled
+  // Sync alert dispatch & push incoming pre-arrival alert to ER Console when DISPATCHED
   useEffect(() => {
     if (!pipeline) return
     const sc = pipeline.scenario
@@ -242,6 +270,27 @@ export default function App() {
         setPipeline((prev) => (prev ? { ...prev, alert_dispatch: al } : prev))
       })
       .catch(() => {})
+
+    if (shouldDispatch) {
+      const dispatchId = `${sc.scenario_id}_${rec.hospital_id}`
+      api
+        .notifyEr({
+          dispatch_id: dispatchId,
+          hospital_id: rec.hospital_id,
+          hospital_name: rec.short_name,
+          location_name: sc.location_name,
+          eta_minutes: rec.eta_minutes,
+          iss_score: saf.iss_score,
+          priority: saf.golden_hour_priority,
+          requires_ct_scan: saf.requires_ct_scan,
+          requires_neurosurgeon: saf.requires_neurosurgeon,
+          requires_blood_bank: saf.requires_blood_bank,
+          occupant_count: sc.vehicle.occupant_count,
+          vehicle_label: saf.vehicle_label,
+        })
+        .then(() => refreshErCount())
+        .catch(() => {})
+    }
   }, [kernelState])
 
   if (error) {
@@ -274,6 +323,11 @@ export default function App() {
         onSelectScenario={setSelectedScenarioId}
         language={language}
         onChangeLanguage={setLanguage}
+        trafficMode={trafficMode}
+        onChangeTrafficMode={setTrafficMode}
+        audioEnabled={audioEnabled}
+        onToggleAudio={() => setAudioEnabled((v) => !v)}
+        erQueueCount={erQueueCount}
         hospitalOverrides={hospitalFlags}
         onToggleOverride={(key) =>
           setHospitalFlags((prev) => ({ ...prev, [key]: !prev[key] }))
@@ -339,6 +393,18 @@ export default function App() {
               }
             />
             <Route path="/benchmarks" element={<BenchmarksPage />} />
+            <Route
+              path="/er-console"
+              element={
+                <ErConsolePage
+                  audioEnabled={audioEnabled}
+                  onBedStateChanged={() => {
+                    refreshErCount()
+                    loadScenarioPipeline(true)
+                  }}
+                />
+              }
+            />
             <Route path="*" element={<Navigate to="/monitor" replace />} />
           </Routes>
         </main>

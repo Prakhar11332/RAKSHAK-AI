@@ -38,6 +38,21 @@ WEATHER_SPEED_FACTOR: Dict[str, float] = {
     "heavy_rain": 0.68,
 }
 
+TRAFFIC_CORRIDOR_FACTOR: Dict[str, Dict[str, float]] = {
+    "free_flow": {},
+    "peak_monsoon_bottleneck": {
+        "N_RASULGARH": 0.58,
+        "N_JAYDEV": 0.60,
+        "N_BARAMUNDA": 0.65,
+        "N_VANI_VIHAR": 0.65,
+    },
+    "rasulgarh_flyover_jam": {
+        "N_RASULGARH": 0.28,
+        "N_PALASUNI": 0.35,
+        "N_VANI_VIHAR": 0.45,
+    },
+}
+
 # Real coordinates along NH-16 Bhubaneswar & major hospital feeder corridors
 NH16_NODES: Dict[str, Tuple[float, float, str]] = {
     "N_PATRAPADA": (20.2368, 85.7640, "NH-16 Patrapada"),
@@ -122,12 +137,16 @@ def load_hospitals(overrides: Optional[Dict[str, Dict[str, Any]]] = None) -> Lis
     return hospitals
 
 
-def _build_offline_nh16_graph(weather: str = "clear") -> Tuple[Any, Dict[str, Dict[str, Any]]]:
+def _build_offline_nh16_graph(
+    weather: str = "clear",
+    traffic_mode: str = "free_flow",
+) -> Tuple[Any, Dict[str, Dict[str, Any]]]:
     """
     Build an OSMnx-compatible NetworkX MultiDiGraph (or lightweight dict graph if NX is absent)
-    representing the NH-16 Bhubaneswar corridor.
+    representing the NH-16 Bhubaneswar corridor with weather & congestion penalties.
     """
     speed_factor = WEATHER_SPEED_FACTOR.get(weather, 1.0)
+    jam_map = TRAFFIC_CORRIDOR_FACTOR.get(traffic_mode, {})
     nodes_meta: Dict[str, Dict[str, Any]] = {}
     adj: Dict[str, List[Tuple[str, float, float, str]]] = {nid: [] for nid in NH16_NODES}
 
@@ -143,7 +162,8 @@ def _build_offline_nh16_graph(weather: str = "clear") -> Tuple[Any, Dict[str, Di
         lat1, lon1, _ = NH16_NODES[u]
         lat2, lon2, _ = NH16_NODES[v]
         dist_m = haversine_m(lat1, lon1, lat2, lon2)
-        eff_mps = max(4.0, (maxspeed * speed_factor) / 3.6)
+        node_congestion = min(jam_map.get(u, 1.0), jam_map.get(v, 1.0))
+        eff_mps = max(3.0, (maxspeed * speed_factor * node_congestion) / 3.6)
         travel_s = dist_m / eff_mps
 
         adj[u].append((v, dist_m, travel_s, hw))
@@ -333,19 +353,20 @@ def route_ambulance_to_hospital(
     requires_ct_scan: bool = True,
     requires_blood_bank: bool = False,
     weather: str = "clear",
+    traffic_mode: str = "free_flow",
     hospital_overrides: Optional[Dict[str, Dict[str, Any]]] = None,
     use_live_osm: bool = False,
 ) -> Dict[str, Any]:
     """
     Rank all NH-16 Bhubaneswar hospitals using Multi-Objective A* combining
-    ambulance ETA (with weather speed penalty) and Trauma Readiness Score.
+    ambulance ETA (with weather & traffic bottleneck penalties) and Trauma Readiness Score.
     """
     osm_loaded = _load_or_fetch_osmnx_graph(weather=weather, use_live_osm=use_live_osm)
     if osm_loaded is not None:
         graph, nodes_meta = osm_loaded
         routing_backend = "osmnx_cached_graphml_astar" if GRAPHML_CACHE_PATH.exists() else "osmnx_live_astar"
     else:
-        graph, nodes_meta = _build_offline_nh16_graph(weather=weather)
+        graph, nodes_meta = _build_offline_nh16_graph(weather=weather, traffic_mode=traffic_mode)
         routing_backend = "networkx_astar_nh16_graph" if HAS_NX else "offline_astar_nh16_graph"
 
     start_node = _nearest_node(nodes_meta, crash_lat, crash_lon)
@@ -361,7 +382,7 @@ def route_ambulance_to_hospital(
             path_nodes, dist_m, travel_s = _astar_route(graph, nodes_meta, start_node, hosp_node, weather)
         except Exception:
             # Graceful fallback to built-in NH-16 corridor graph if cached OSMnx component is disconnected
-            fb_graph, fb_meta = _build_offline_nh16_graph(weather=weather)
+            fb_graph, fb_meta = _build_offline_nh16_graph(weather=weather, traffic_mode=traffic_mode)
             fb_start = _nearest_node(fb_meta, crash_lat, crash_lon)
             fb_hosp = _nearest_node(fb_meta, float(hosp["lat"]), float(hosp["lon"]))
             path_nodes, dist_m, travel_s = _astar_route(fb_graph, fb_meta, fb_start, fb_hosp, weather)
@@ -437,6 +458,7 @@ def route_ambulance_to_hospital(
     return {
         "routing_backend": routing_backend,
         "weather": weather,
+        "traffic_mode": traffic_mode,
         "crash_coordinates": {"lat": crash_lat, "lon": crash_lon},
         "nearest_highway_node": nodes_meta[start_node]["label"],
         "recommended_hospital": recommended,

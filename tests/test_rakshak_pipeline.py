@@ -155,3 +155,74 @@ def test_alert_dispatcher_sandbox_blocks_emergency_numbers(monkeypatch) -> None:
     assert res["is_sandbox"] is True
     assert res["sandbox_badge"] == "SANDBOX"
     assert res["packet_2g_length"] <= 160
+
+
+def test_smartphone_logger_csv_phone_drop_rejected(tmp_path: Path) -> None:
+    """Smartphone sensor-logger CSV columns (Time (s), gFx, gFy, gFz) must parse and reject a brief phone drop."""
+    csv_file = tmp_path / "phone_drop.csv"
+    lines = ["Time (s),gFx,gFy,gFz\n"]
+    for i in range(100):
+        t = i * 0.01
+        gx = 7.2 if i == 50 else 0.05
+        lines.append(f"{t:.2f},{gx:.3f},0.050,1.020\n")
+    csv_file.write_text("".join(lines), encoding="utf-8")
+
+    res = evaluate_crash_fusion(
+        imu_telemetry={},
+        audio_path=str(ASSETS_DIR / "speed_breaker_thud.wav"),
+        pre_crash_prob_pct=15.0,
+        camera_degraded=False,
+        imu_csv_path=str(csv_file),
+    )
+    assert res["crash_confirmed"] is False
+    assert res["phone_drop_filtered"] is True
+
+
+def test_traffic_mode_adjusts_eta_and_er_bed_lock_decrements_icu() -> None:
+    """NH-16 flyover jam increases ETA, and ER Console bed lock decrements hospital ICU beds live."""
+    from fastapi.testclient import TestClient
+    from api import app
+
+    rt_free = route_ambulance_to_hospital(20.2896, 85.8624, iss_score=34, requires_neurosurgeon=True, traffic_mode="free_flow")
+    rt_jam = route_ambulance_to_hospital(20.2896, 85.8624, iss_score=34, requires_neurosurgeon=True, traffic_mode="rasulgarh_flyover_jam")
+    assert rt_jam["recommended_hospital"]["eta_minutes"] > rt_free["recommended_hospital"]["eta_minutes"]
+
+    client = TestClient(app)
+    client.post("/api/v1/er/reset")
+    before_hosp = {h["hospital_id"]: h["icu_beds_available"] for h in client.get("/hospitals").json()}
+
+    target_id = "HOSP_APOLLO_BBSR"
+    client.post(
+        "/api/v1/er/notify",
+        json={
+            "dispatch_id": "test_dispatch_1",
+            "hospital_id": target_id,
+            "hospital_name": "Apollo Hospitals",
+            "location_name": "NH-16 Rasulgarh",
+            "eta_minutes": 8.0,
+            "iss_score": 32,
+            "priority": "P1_IMMEDIATE",
+            "requires_ct_scan": True,
+            "requires_neurosurgeon": True,
+            "requires_blood_bank": True,
+            "occupant_count": 2,
+            "vehicle_label": "Budget Hatchback",
+        },
+    )
+    lock_res = client.post("/api/v1/er/lock-bed", json={"dispatch_id": "test_dispatch_1", "hospital_id": target_id})
+    assert lock_res.status_code == 200
+    assert lock_res.json()["entry"]["bed_locked"] is True
+
+    after_hosp = {h["hospital_id"]: h["icu_beds_available"] for h in client.get("/hospitals").json()}
+    assert after_hosp[target_id] == before_hosp[target_id] - 1
+    client.post("/api/v1/er/reset")
+
+
+def test_multilingual_triage_includes_good_samaritan_shield() -> None:
+    """ABCDE triage includes Good Samaritan Section 134A legal shield in English, Hindi, and Odia."""
+    from core.responder_triage import run_bystander_triage
+
+    for lang in ("en", "hi", "or"):
+        res = run_bystander_triage("unconscious bleeding", language=lang)
+        assert "134A" in res["good_samaritan_shield"]
+        assert len(res["abcde_steps"]) == 5

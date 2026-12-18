@@ -6,6 +6,7 @@ const KM_STONES = [
   { to: '/dispatch', km: 'KM 2', label: 'DISPATCH', hi: 'डिस्पैच', or: 'ଡିସପ୍ୟାଚ୍' },
   { to: '/triage', km: 'KM 3', label: 'TRIAGE', hi: 'ट्राइएज', or: 'ଟ୍ରାଇଏଜ୍' },
   { to: '/benchmarks', km: 'KM 4', label: 'BENCHMARKS', hi: 'बेंचमार्क', or: 'ବେଞ୍ଚମାର୍କ' },
+  { to: '/er-console', km: 'KM 5', label: 'ER CONSOLE', hi: 'अस्पताल ER', or: 'ହସ୍ପିଟାଲ ER' },
 ]
 
 export default function HighwaySidebar({
@@ -14,11 +15,16 @@ export default function HighwaySidebar({
   onSelectScenario,
   language,
   onChangeLanguage,
+  trafficMode,
+  onChangeTrafficMode,
+  audioEnabled,
+  onToggleAudio,
+  erQueueCount = 0,
   hospitalOverrides,
   onToggleOverride,
 }) {
   return (
-    <aside className="w-full lg:w-72 shrink-0 bg-asphalt-card border-b lg:border-b-0 lg:border-r border-asphalt-border p-5 flex flex-col gap-6">
+    <aside className="w-full lg:w-72 shrink-0 bg-asphalt-card border-b lg:border-b-0 lg:border-r border-asphalt-border p-5 flex flex-col gap-5">
       {/* NH-16 Route Shield Header */}
       <div className="sign-board-green p-3.5">
         <div className="flex items-center justify-between gap-2">
@@ -32,9 +38,10 @@ export default function HighwaySidebar({
       </div>
 
       {/* Kilometre Stone Navigation */}
-      <nav aria-label="Highway Kilometre Navigation" className="grid grid-cols-2 lg:grid-cols-1 gap-3">
+      <nav aria-label="Highway Kilometre Navigation" className="grid grid-cols-2 lg:grid-cols-1 gap-2.5">
         {KM_STONES.map((stone) => {
           const localizedSub = language === 'hi' ? stone.hi : language === 'or' ? stone.or : null
+          const isErBadge = stone.to === '/er-console' && erQueueCount > 0
           return (
             <NavLink
               key={stone.to}
@@ -58,11 +65,11 @@ export default function HighwaySidebar({
                   <div className="bg-centreyellow text-asphalt px-3 py-1 flex items-center justify-between border-b-2 border-asphalt">
                     <span className="gauge-num text-base font-bold tracking-wider">{stone.km}</span>
                     <span className="data-mono text-[10px] font-semibold">
-                      {isActive ? 'ACTIVE' : 'NH-16'}
+                      {isErBadge ? `ALERT (${erQueueCount})` : isActive ? 'ACTIVE' : 'NH-16'}
                     </span>
                   </div>
                   {/* Milestone Warm-White Body */}
-                  <div className="bg-lane text-asphalt px-3 py-2 flex items-center justify-between">
+                  <div className="bg-lane text-asphalt px-3 py-1.5 flex items-center justify-between">
                     <div>
                       <div className="sign-label text-sm font-extrabold tracking-wider">
                         {stone.label}
@@ -73,7 +80,7 @@ export default function HighwaySidebar({
                     </div>
                     <span
                       className={`inline-block w-2.5 h-2.5 ${
-                        isActive ? 'bg-nhgreen' : 'bg-asphalt/25'
+                        isErBadge ? 'bg-kerbred' : isActive ? 'bg-nhgreen' : 'bg-asphalt/25'
                       }`}
                       style={{ borderRadius: '2px' }}
                     />
@@ -85,7 +92,7 @@ export default function HighwaySidebar({
         })}
       </nav>
 
-      {/* Scenario & Language Controls */}
+      {/* Scenario, Traffic & Language Controls */}
       <div className="sign-panel p-3.5 flex flex-col gap-3">
         <div>
           <label className="sign-label text-[11px] text-centreyellow block mb-1.5">
@@ -101,6 +108,21 @@ export default function HighwaySidebar({
                 {s.title}
               </option>
             ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="sign-label text-[11px] text-centreyellow block mb-1.5">
+            NH-16 Corridor Traffic
+          </label>
+          <select
+            value={trafficMode}
+            onChange={(e) => onChangeTrafficMode(e.target.value)}
+            className="w-full bg-asphalt text-lane border border-asphalt-border rounded-sign px-2.5 py-1.5 text-xs font-medium focus:outline-none focus:border-centreyellow"
+          >
+            <option value="free_flow">Free Flow Highway</option>
+            <option value="peak_monsoon_bottleneck">Peak Monsoon Bottleneck</option>
+            <option value="rasulgarh_flyover_jam">Rasulgarh Flyover Jam</option>
           </select>
         </div>
 
@@ -129,6 +151,18 @@ export default function HighwaySidebar({
             ))}
           </div>
         </div>
+
+        <button
+          type="button"
+          onClick={onToggleAudio}
+          className={`w-full py-1.5 px-3 sign-label text-[11px] rounded-sign border ${
+            audioEnabled
+              ? 'bg-nhgreen text-lane border-lane/50'
+              : 'bg-asphalt text-lane/70 border-asphalt-border'
+          }`}
+        >
+          {audioEnabled ? 'AUDIO ALARMS: ON' : 'AUDIO ALARMS: MUTED'}
+        </button>
       </div>
 
       {/* Hospital Readiness Simulation Overrides */}

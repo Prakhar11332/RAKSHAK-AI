@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { api } from '../apiClient.js'
+import { speakText, stopSpeaking } from '../utils/audioAlerts.js'
 
 const MARKER_LABELS = [
   { letter: 'A', title: 'AIRWAY', hi: 'वायुमार्ग', or: 'ଶ୍ୱାସନଳୀ' },
@@ -130,7 +131,7 @@ export default function TriagePage({ scenario, language }) {
           <p className="text-lg md:text-xl leading-relaxed text-lane font-medium">
             {currentText}
           </p>
-          <div className="flex items-center justify-between mt-6 pt-4 border-t border-lane/25">
+          <div className="flex flex-wrap items-center justify-between gap-3 mt-6 pt-4 border-t border-lane/25">
             <button
               type="button"
               disabled={activeStepIdx === 0}
@@ -139,6 +140,22 @@ export default function TriagePage({ scenario, language }) {
             >
               PREV BOARD
             </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => speakText(currentText, language)}
+                className="sign-panel px-3.5 py-2 sign-label text-xs text-centreyellow hover:border-centreyellow"
+              >
+                SPEAK STEP ALOUD
+              </button>
+              <button
+                type="button"
+                onClick={stopSpeaking}
+                className="sign-panel px-3 py-2 sign-label text-xs text-lane/75 hover:border-lane/60"
+              >
+                STOP
+              </button>
+            </div>
             <button
               type="button"
               disabled={activeStepIdx === 4}
@@ -149,6 +166,16 @@ export default function TriagePage({ scenario, language }) {
             </button>
           </div>
         </div>
+
+        {/* Good Samaritan Legal Shield (Sec. 134A) */}
+        {triageRes?.good_samaritan_shield && (
+          <div className="sign-panel border-l-4 border-l-nhgreen p-4">
+            <div className="sign-label text-[11px] text-centreyellow mb-1">
+              GOOD SAMARITAN LEGAL PROTECTION (INDIA)
+            </div>
+            <p className="text-sm text-lane leading-relaxed">{triageRes.good_samaritan_shield}</p>
+          </div>
+        )}
       </div>
 
       {/* Bystander Input + Bleeding Detector Signboard */}

@@ -96,6 +96,7 @@ class TraumaRouteRequest(BaseModel):
     requires_ct_scan: bool = True
     requires_blood_bank: bool = True
     weather: str = "heavy_rain"
+    traffic_mode: str = "free_flow"
     hospital_overrides: Optional[Dict[str, Dict[str, Any]]] = None
     use_live_osm: bool = False
 
@@ -130,7 +131,40 @@ class TriageRequest(BaseModel):
 class PipelineRequest(BaseModel):
     scenario_id: str = "monsoon_highway_rear_end"
     language: str = "en"
+    traffic_mode: str = "free_flow"
     hospital_overrides: Optional[Dict[str, Dict[str, Any]]] = None
+
+
+class ErNotifyRequest(BaseModel):
+    dispatch_id: str
+    hospital_id: str
+    hospital_name: str
+    location_name: str
+    eta_minutes: float
+    iss_score: int
+    priority: str
+    requires_ct_scan: bool = False
+    requires_neurosurgeon: bool = False
+    requires_blood_bank: bool = False
+    occupant_count: int = 1
+    vehicle_label: str = "Vehicle"
+
+
+class ErLockBedRequest(BaseModel):
+    dispatch_id: str
+    hospital_id: str
+
+
+ER_DISPATCH_QUEUE: List[Dict[str, Any]] = []
+LIVE_HOSPITAL_OVERRIDES: Dict[str, Dict[str, Any]] = {}
+
+
+def _merged_hospital_overrides(req_overrides: Optional[Dict[str, Dict[str, Any]]]) -> Optional[Dict[str, Dict[str, Any]]]:
+    merged: Dict[str, Dict[str, Any]] = {k: dict(v) for k, v in LIVE_HOSPITAL_OVERRIDES.items()}
+    if req_overrides:
+        for hid, ov in req_overrides.items():
+            merged[hid] = {**merged.get(hid, {}), **ov}
+    return merged or None
 
 
 @app.get("/health")
@@ -159,7 +193,7 @@ def api_get_scenario(scenario_id: str) -> Dict[str, Any]:
 
 @app.get("/hospitals")
 def api_get_hospitals() -> List[Dict[str, Any]]:
-    return load_hospitals()
+    return load_hospitals(overrides=_merged_hospital_overrides(None))
 
 
 @app.post("/predict-risk")
@@ -287,7 +321,9 @@ def api_occupant_safety(req: OccupantSafetyRequest) -> Dict[str, Any]:
 @app.post("/route")
 @app.post("/api/v1/trauma-route")
 def api_trauma_route(req: TraumaRouteRequest) -> Dict[str, Any]:
-    return route_ambulance_to_hospital(**req.model_dump())
+    payload = req.model_dump()
+    payload["hospital_overrides"] = _merged_hospital_overrides(req.hospital_overrides)
+    return route_ambulance_to_hospital(**payload)
 
 
 @app.post("/dispatch")
@@ -369,7 +405,8 @@ def api_run_pipeline(req: PipelineRequest) -> Dict[str, Any]:
         requires_ct_scan=safety["requires_ct_scan"],
         requires_blood_bank=safety["requires_blood_bank"],
         weather=env["weather"],
-        hospital_overrides=req.hospital_overrides,
+        traffic_mode=req.traffic_mode,
+        hospital_overrides=_merged_hospital_overrides(req.hospital_overrides),
     )
 
     rec = routing["recommended_hospital"]
@@ -418,6 +455,71 @@ def api_failure_mode_eval(refresh: bool = False) -> Dict[str, Any]:
         with open(EVAL_JSON_PATH, "r", encoding="utf-8") as f:
             return json.load(f)
     return run_benchmark(samples_per_regime=60, save_json=True)
+
+
+@app.post("/api/v1/er/notify")
+def api_er_notify(req: ErNotifyRequest) -> Dict[str, Any]:
+    from datetime import datetime, timezone
+
+    existing = next((item for item in ER_DISPATCH_QUEUE if item["dispatch_id"] == req.dispatch_id), None)
+    if existing is not None:
+        return {"status": "already_queued", "entry": existing}
+
+    entry = {
+        **req.model_dump(),
+        "er_status": "INCOMING_ALERT",
+        "bed_locked": False,
+        "ct_bay_prepped": False,
+        "neuro_paged": False,
+        "blood_reserved": False,
+        "notified_at_utc": datetime.now(timezone.utc).strftime("%H:%M:%S UTC"),
+    }
+    ER_DISPATCH_QUEUE.insert(0, entry)
+    return {"status": "queued", "entry": entry}
+
+
+@app.get("/api/v1/er/queue")
+def api_er_queue() -> Dict[str, Any]:
+    return {
+        "queue": ER_DISPATCH_QUEUE,
+        "hospitals": load_hospitals(overrides=_merged_hospital_overrides(None)),
+        "live_bed_locks": LIVE_HOSPITAL_OVERRIDES,
+    }
+
+
+@app.post("/api/v1/er/lock-bed")
+def api_er_lock_bed(req: ErLockBedRequest) -> Dict[str, Any]:
+    target_entry = next((item for item in ER_DISPATCH_QUEUE if item["dispatch_id"] == req.dispatch_id), None)
+    if target_entry is None:
+        raise HTTPException(status_code=404, detail=f"Unknown dispatch_id: {req.dispatch_id}")
+
+    if not target_entry["bed_locked"]:
+        current_hospitals = {h["hospital_id"]: h for h in load_hospitals(overrides=_merged_hospital_overrides(None))}
+        hosp = current_hospitals.get(req.hospital_id)
+        if hosp is None:
+            raise HTTPException(status_code=404, detail=f"Unknown hospital_id: {req.hospital_id}")
+        avail = int(hosp.get("icu_beds_available", 0))
+        LIVE_HOSPITAL_OVERRIDES[req.hospital_id] = {
+            **LIVE_HOSPITAL_OVERRIDES.get(req.hospital_id, {}),
+            "icu_beds_available": max(0, avail - 1),
+        }
+        target_entry["bed_locked"] = True
+        target_entry["er_status"] = "ER_BAY_LOCKED_AND_PREPPING"
+        target_entry["ct_bay_prepped"] = bool(target_entry.get("requires_ct_scan"))
+        target_entry["neuro_paged"] = bool(target_entry.get("requires_neurosurgeon"))
+        target_entry["blood_reserved"] = bool(target_entry.get("requires_blood_bank"))
+
+    return {
+        "entry": target_entry,
+        "hospitals": load_hospitals(overrides=_merged_hospital_overrides(None)),
+    }
+
+
+@app.post("/api/v1/er/reset")
+def api_er_reset() -> Dict[str, Any]:
+    ER_DISPATCH_QUEUE.clear()
+    LIVE_HOSPITAL_OVERRIDES.clear()
+    return {"status": "reset", "hospitals": load_hospitals()}
 
 
 FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"

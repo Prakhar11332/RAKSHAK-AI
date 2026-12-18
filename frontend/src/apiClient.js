@@ -67,4 +67,22 @@ export const api = {
     }),
   getBenchmarks: (refresh = false) =>
     requestJson(`/api/v1/evaluation/failure-modes?refresh=${refresh ? 'true' : 'false'}`),
+  getErQueue: () => requestJson('/api/v1/er/queue'),
+  notifyEr: (payload) =>
+    requestJson('/api/v1/er/notify', {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify(payload),
+    }),
+  lockErBed: (payload) =>
+    requestJson('/api/v1/er/lock-bed', {
+      method: 'POST',
+      headers: jsonHeaders,
+      body: JSON.stringify(payload),
+    }),
+  resetEr: () =>
+    requestJson('/api/v1/er/reset', {
+      method: 'POST',
+      headers: jsonHeaders,
+    }),
 }
