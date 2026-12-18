@@ -10,6 +10,7 @@ from __future__ import annotations
 import heapq
 import json
 import math
+import warnings
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -281,10 +282,13 @@ def _load_or_fetch_osmnx_graph(weather: str, use_live_osm: bool) -> Optional[Tup
     live_g = None
     if use_live_osm:
         try:
-            live_g = ox.graph_from_point((20.2961, 85.8245), dist=10000, network_type="drive")
+            # Fetch arterial NH-16 & hospital feeder corridor (fast & avoids Overpass 20x20km timeouts)
+            arterial_filter = '["highway"~"motorway|trunk|trunk_link|primary|primary_link|secondary|secondary_link"]'
+            live_g = ox.graph_from_point((20.2961, 85.8245), dist=8500, custom_filter=arterial_filter)
             GRAPHML_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
             ox.save_graphml(live_g, GRAPHML_CACHE_PATH)
-        except Exception:
+        except Exception as exc:
+            warnings.warn(f"Live OSMnx Overpass fetch failed ({exc}); using offline NH-16 graph fallback.")
             live_g = None
 
     if live_g is None and GRAPHML_CACHE_PATH.exists():

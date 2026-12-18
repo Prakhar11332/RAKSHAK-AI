@@ -12,8 +12,17 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+
 import numpy as np
 from PIL import Image
+
+try:
+    from ultralytics import YOLO  # type: ignore
+    HAS_ULTRALYTICS = True
+except Exception:
+    HAS_ULTRALYTICS = False
 
 try:
     import cv2  # type: ignore
@@ -26,12 +35,6 @@ try:
     HAS_LGBM = True
 except Exception:
     HAS_LGBM = False
-
-try:
-    from ultralytics import YOLO  # type: ignore
-    HAS_ULTRALYTICS = True
-except Exception:
-    HAS_ULTRALYTICS = False
 
 
 SURFACE_FRICTION_MU: Dict[str, float] = {
@@ -93,6 +96,7 @@ def _get_lgbm_model() -> Optional[Any]:
         n_estimators=45,
         max_depth=4,
         learning_rate=0.08,
+        n_jobs=1,
         random_state=42,
         verbose=-1,
     )
@@ -172,7 +176,7 @@ def _analyze_frame_features(
 
     if yolo_model is not None:
         try:
-            results = yolo_model.predict(source=str(image_path), verbose=False, conf=0.25)
+            results = yolo_model.predict(source=str(image_path), device="cpu", verbose=False, conf=0.25)
             backend = "ultralytics_yolo_local"
             for r in results:
                 for box in r.boxes:
