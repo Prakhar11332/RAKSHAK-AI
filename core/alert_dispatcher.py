@@ -79,6 +79,21 @@ def generate_voice_tts_script(
     )
 
 
+REAL_EMERGENCY_NUMBERS = {"108", "112", "100", "101", "102", "1098", "911", "999", "000"}
+
+
+def _is_safe_test_destination(destination: str) -> bool:
+    """Block all real emergency numbers and require exact match with TEST_PHONE_NUMBER."""
+    test_phone = os.getenv("TEST_PHONE_NUMBER", "").strip()
+    dest_clean = destination.strip()
+    if not dest_clean or not test_phone:
+        return False
+    digits_only = "".join(ch for ch in dest_clean if ch.isdigit())
+    if dest_clean in REAL_EMERGENCY_NUMBERS or digits_only in REAL_EMERGENCY_NUMBERS:
+        return False
+    return dest_clean == test_phone
+
+
 def dispatch_emergency_alert(
     crash_confirmed: bool,
     location_name: str,
@@ -93,22 +108,28 @@ def dispatch_emergency_alert(
     eta_minutes: float,
     network_status: str = "4G_good",
     bleeding_detected: bool = False,
+    destination_phone: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
-    Execute multi-channel dispatch (108 ER alert, family SMS/WhatsApp, Voice TTS script,
-    and 160-char 2G fallback packet). Uses real Twilio only if env credentials are configured.
+    Execute multi-channel dispatch (108 ER alert payload, Voice TTS script,
+    and 160-char 2G fallback packet).
+    SAFETY GUARD: Never calls real emergency numbers. Twilio runs ONLY when
+    TWILIO_ACCOUNT_SID is set AND destination equals TEST_PHONE_NUMBER from .env.
+    Otherwise operates in Sandbox Dispatch Mode.
     """
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
     if not crash_confirmed:
         return {
             "dispatched": False,
+            "is_sandbox": True,
+            "sandbox_badge": "SANDBOX",
             "dispatch_mode": "SUPPRESSED_NO_CONFIRMED_CRASH",
             "timestamp_utc": ts,
             "network_status": network_status,
             "packet_2g_160char": "",
             "packet_2g_length": 0,
-            "voice_tts_script": "No crash confirmed. Emergency 108 dispatch suppressed to prevent false alarm fatigue.",
+            "voice_tts_script": "No crash confirmed. Emergency dispatch suppressed to prevent false alarm fatigue.",
             "whatsapp_sms_payload": {},
             "delivery_log": [
                 {
@@ -171,70 +192,78 @@ def dispatch_emergency_alert(
     sid = os.getenv("TWILIO_ACCOUNT_SID", "").strip()
     token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
     from_phone = os.getenv("TWILIO_PHONE", "").strip()
-    to_phone = os.getenv("EMERGENCY_CONTACT_PHONE", "").strip()
+    to_phone = (destination_phone or os.getenv("EMERGENCY_CONTACT_PHONE", "") or os.getenv("TEST_PHONE_NUMBER", "")).strip()
 
     delivery_log: List[Dict[str, str]] = []
     is_2g_dead_zone = "2G" in network_status or "dead" in network_status.lower()
+    twilio_allowed = bool(sid and token and from_phone and HAS_TWILIO and _is_safe_test_destination(to_phone))
+    is_sandbox = True
 
-    if sid and token and from_phone and to_phone and HAS_TWILIO:
+    if twilio_allowed:
         try:
             client = TwilioClient(sid, token)
             body_text = compact_2g if is_2g_dead_zone else (
-                f"RAKSHAK-AI 108 ALERT [{rich_payload['priority']}]: {location_name} ({lat:.4f},{lon:.4f}). "
+                f"[TEST SANDBOX] RAKSHAK-AI ALERT [{rich_payload['priority']}]: {location_name} ({lat:.4f},{lon:.4f}). "
                 f"ISS={iss_score}, Occupants={occupant_count}. Target: {hospital_name} (ETA {eta_minutes:.1f}m)."
             )
             msg = client.messages.create(body=body_text, from_=from_phone, to=to_phone)
-            dispatch_mode = "TWILIO_LIVE_2G_COMPACT" if is_2g_dead_zone else "TWILIO_LIVE_SMS"
+            dispatch_mode = "TWILIO_TEST_PHONE_2G_COMPACT" if is_2g_dead_zone else "TWILIO_TEST_PHONE_SMS"
+            is_sandbox = False
             delivery_log.append(
                 {
-                    "channel": "TWILIO_SMS",
-                    "status": f"SENT (SID: {msg.sid})",
-                    "detail": f"Delivered {len(body_text)} chars to {to_phone}",
+                    "channel": "TWILIO_TEST_SMS",
+                    "status": f"SENT_TO_TEST_NUMBER (SID: {msg.sid})",
+                    "detail": f"Delivered {len(body_text)} chars strictly to verified TEST_PHONE_NUMBER.",
                     "timestamp_utc": ts,
                 }
             )
         except Exception as exc:
-            dispatch_mode = "SIMULATED_FALLBACK_AFTER_TWILIO_ERROR"
+            dispatch_mode = "SANDBOX_FALLBACK_AFTER_TWILIO_ERROR"
             delivery_log.append(
                 {
-                    "channel": "TWILIO_SMS",
-                    "status": "FALLBACK_SIMULATED",
-                    "detail": f"Twilio call failed ({exc}); fell back to local simulation log.",
+                    "channel": "SANDBOX_DISPATCH_QUEUE",
+                    "status": "SANDBOX_SIMULATED",
+                    "detail": f"Twilio test send failed ({exc}); logged in Sandbox Dispatch Mode.",
                     "timestamp_utc": ts,
                 }
             )
     else:
+        reason = (
+            "Destination is not TEST_PHONE_NUMBER or Twilio credentials unset; real emergency numbers are never dialed."
+        )
         if is_2g_dead_zone:
-            dispatch_mode = "2G_SMS_COMPACT_FALLBACK_SIMULATED"
+            dispatch_mode = "SANDBOX_2G_SMS_COMPACT"
             delivery_log.append(
                 {
-                    "channel": "2G_GSM_SMS_GATEWAY",
-                    "status": "QUEUED_AND_SENT_SIMULATED",
-                    "detail": f"4G/IP packet dropped; transmitted {len(compact_2g)}-char GSM-7 packet in 1 SMS segment.",
+                    "channel": "SANDBOX_2G_GSM_GATEWAY",
+                    "status": "SANDBOX_LOGGED",
+                    "detail": f"4G/IP unavailable; generated {len(compact_2g)}-char 2G packet. {reason}",
                     "timestamp_utc": ts,
                 }
             )
         else:
-            dispatch_mode = "4G_MULTIMODAL_DISPATCH_SIMULATED"
+            dispatch_mode = "SANDBOX_DISPATCH_MODE"
             delivery_log.append(
                 {
-                    "channel": "108_ODISHA_CAD_WEBHOOK",
-                    "status": "ACKNOWLEDGED_SIMULATED",
-                    "detail": f"JSON + Voice TTS script pushed to 108 Control Room & {hospital_short} ER.",
+                    "channel": "SANDBOX_108_CAD_SIMULATOR",
+                    "status": "SANDBOX_LOGGED",
+                    "detail": f"Simulated CAD JSON + Voice TTS for {hospital_short} ER. {reason}",
                     "timestamp_utc": ts,
                 }
             )
             delivery_log.append(
                 {
-                    "channel": "WHATSAPP_FAMILY_SOS",
-                    "status": "DELIVERED_SIMULATED",
-                    "detail": f"Live map pin + hospital destination sent (configure .env Twilio for real SMS).",
+                    "channel": "SANDBOX_FAMILY_SOS",
+                    "status": "SANDBOX_LOGGED",
+                    "detail": "Simulated WhatsApp/SMS map pin (configure TWILIO_ACCOUNT_SID + TEST_PHONE_NUMBER for test SMS).",
                     "timestamp_utc": ts,
                 }
             )
 
     return {
         "dispatched": True,
+        "is_sandbox": is_sandbox,
+        "sandbox_badge": "SANDBOX" if is_sandbox else "TWILIO_TEST",
         "dispatch_mode": dispatch_mode,
         "timestamp_utc": ts,
         "network_status": network_status,

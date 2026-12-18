@@ -61,7 +61,7 @@ _YOLO_MODEL: Optional[Any] = None
 
 
 def _get_lgbm_model() -> Optional[Any]:
-    """Train a fast, deterministic LightGBM collision-probability model on calibrated physics samples."""
+    """Train a fast, deterministic LightGBM calibration model on synthetic physics residual samples."""
     global _LGBM_MODEL
     if not HAS_LGBM:
         return None
@@ -76,17 +76,17 @@ def _get_lgbm_model() -> Optional[Any]:
     vis = rng.uniform(15.0, 300.0, size=n)
     braking_ratio = rng.uniform(0.2, 2.5, size=n)
 
-    # Calibrated physical collision risk target
+    # Synthetic calibration target around kinematic/stopping physics
     logit = (
-        2.6 * np.clip(2.5 - ttc, -2.0, 2.5)
-        + 0.035 * rel_v
-        + 2.4 * (0.6 - mu)
-        + 1.8 * (braking_ratio - 1.0)
+        2.4 * np.clip(2.5 - ttc, -2.0, 2.5)
+        + 0.032 * rel_v
+        + 2.2 * (0.6 - mu)
+        + 1.7 * (braking_ratio - 1.0)
         + 0.012 * (80.0 - np.minimum(vis, 80.0))
-        - 1.6
+        - 1.5
     )
     prob = 1.0 / (1.0 + np.exp(-logit))
-    y = (prob > 0.52).astype(int)
+    y = (prob > 0.50).astype(int)
     X = np.column_stack([ttc, rel_v, mu, vis, braking_ratio])
 
     model = lgb.LGBMClassifier(
@@ -102,7 +102,7 @@ def _get_lgbm_model() -> Optional[Any]:
 
 
 def _try_load_local_yolo() -> Optional[Any]:
-    """Load local YOLOv8n/v11n weights only if already cached locally (never downloads offline)."""
+    """Load local YOLOv8n/v11n weights gracefully if present; never crashes if missing or offline."""
     global _YOLO_MODEL
     if not HAS_ULTRALYTICS:
         return None
@@ -268,10 +268,14 @@ def assess_pre_crash_risk(
     image_path: Optional[str] = None,
     lat: float = 20.2961,
     lon: float = 85.8245,
+    bbox_expansion_rate: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
-    Execute Stage 1A pre-crash risk evaluation returning TTC, braking margin,
-    LightGBM collision probability (0-100%), and vision detections.
+    Execute Stage 1A pre-crash risk evaluation:
+    1) Primary Physics Baseline: TTC (from bounding-box expansion rate + kinematic d/v_rel)
+       and stopping distance v*t_react + v^2/(2*mu*g).
+    2) LightGBM Calibration: calibrates the physics baseline probability (bounded residual).
+    Returns both physics_baseline_pct and calibrated_risk_pct.
     """
     mu = SURFACE_FRICTION_MU.get(road_surface, 0.65)
     if weather == "heavy_rain" and mu > 0.42:
@@ -283,63 +287,93 @@ def assess_pre_crash_risk(
     v_rel = max(0.0, v_ego - v_lead)
 
     dist = max(0.5, float(distance_to_lead_m))
-    ttc_s = min(30.0, dist / v_rel) if v_rel > 0.1 else 30.0
+    ttc_kinematic_s = min(30.0, dist / v_rel) if v_rel > 0.1 else 30.0
 
-    g = 9.81
-    stopping_dist_m = v_ego * t_react + (v_ego ** 2) / (2.0 * mu * g)
-    braking_margin_m = dist - stopping_dist_m
-    braking_ratio = stopping_dist_m / dist
-
+    # Derive or use bounding-box expansion rate (1/w * dw/dt = v_rel / d)
     frame_info = _analyze_frame_features(
         image_path=image_path,
         weather=weather,
         lighting=lighting,
         camera_occluded=camera_occluded,
     )
+    if bbox_expansion_rate is not None and bbox_expansion_rate > 0.01:
+        eff_exp_rate = float(bbox_expansion_rate)
+        ttc_bbox_s = min(30.0, 1.0 / eff_exp_rate)
+        ttc_s = min(ttc_kinematic_s, ttc_bbox_s) if not frame_info["camera_degraded"] else ttc_kinematic_s
+    else:
+        eff_exp_rate = (v_rel / dist) if v_rel > 0.1 else 0.0
+        ttc_bbox_s = min(30.0, 1.0 / eff_exp_rate) if eff_exp_rate > 0.01 else 30.0
+        ttc_s = ttc_kinematic_s
 
+    g = 9.81
+    pure_braking_dist_m = (v_ego ** 2) / (2.0 * mu * g)
+    stopping_dist_m = v_ego * t_react + pure_braking_dist_m
+    braking_margin_m = dist - stopping_dist_m
+    braking_ratio = stopping_dist_m / dist
+
+    # Primary deterministic physics baseline score (0-100%)
+    physics_logit = (
+        1.95 * max(-2.0, min(2.6, 2.4 - ttc_s))
+        + 1.85 * (braking_ratio - 1.0)
+        + 1.60 * (0.55 - mu)
+        + 0.010 * max(0.0, 80.0 - visibility_m)
+        - 0.75
+    )
+    physics_prob = 1.0 / (1.0 + math.exp(-max(-15.0, min(15.0, physics_logit))))
+    physics_baseline_pct = round(min(99.0, max(1.0, physics_prob * 100.0)), 1)
+
+    # LightGBM acts strictly as a bounded calibrator on top of the physics baseline
     lgbm = _get_lgbm_model()
     rel_kmh = max(0.0, speed_kmh - lead_vehicle_speed_kmh)
     if lgbm is not None:
         features = np.array([[ttc_s, rel_kmh, mu, visibility_m, braking_ratio]], dtype=np.float32)
-        ml_prob = float(lgbm.predict_proba(features)[0][1])
-        ml_backend = "LightGBM"
+        lgbm_raw_prob = float(lgbm.predict_proba(features)[0][1])
+        ml_backend = "LightGBM_Calibrator (synthetic)"
     else:
-        # Calibrated physics-logistic surrogate when LightGBM wheel isn't installed
-        logit = (
-            2.3 * max(-2.0, min(2.5, 2.5 - ttc_s))
-            + 0.032 * rel_kmh
-            + 2.2 * (0.6 - mu)
-            + 1.65 * (braking_ratio - 1.0)
-            + 0.012 * max(0.0, 80.0 - visibility_m)
-            - 1.35
+        surrogate_logit = (
+            2.1 * max(-2.0, min(2.5, 2.5 - ttc_s))
+            + 0.028 * rel_kmh
+            + 2.0 * (0.6 - mu)
+            + 1.55 * (braking_ratio - 1.0)
+            + 0.010 * max(0.0, 80.0 - visibility_m)
+            - 1.25
         )
-        ml_prob = 1.0 / (1.0 + math.exp(-logit))
-        ml_backend = "CalibratedPhysicsLogit"
+        lgbm_raw_prob = 1.0 / (1.0 + math.exp(-max(-15.0, min(15.0, surrogate_logit))))
+        ml_backend = "PhysicsCalibratorFallback"
 
-    # Blend with brake-light urgency cue when camera is healthy
-    brake_boost = 0.06 if (not frame_info["camera_degraded"] and frame_info["red_brake_ratio"] > 0.008) else 0.0
-    collision_prob = min(0.99, max(0.01, ml_prob + brake_boost))
-    collision_pct = round(collision_prob * 100.0, 1)
+    # Blend 70% physics primary + 30% LightGBM calibration, plus healthy-camera brake-light cue
+    brake_boost = 0.04 if (not frame_info["camera_degraded"] and frame_info["red_brake_ratio"] > 0.008) else 0.0
+    calibrated_prob = min(0.99, max(0.01, 0.70 * physics_prob + 0.30 * lgbm_raw_prob + brake_boost))
+    calibrated_pct = round(calibrated_prob * 100.0, 1)
+    calibration_delta_pct = round(calibrated_pct - physics_baseline_pct, 1)
 
-    if collision_pct >= 75.0 or ttc_s <= 1.2:
+    if calibrated_pct >= 75.0 or ttc_s <= 1.2:
         risk_level = "CRITICAL"
-    elif collision_pct >= 50.0 or ttc_s <= 2.2:
+    elif calibrated_pct >= 50.0 or ttc_s <= 2.2:
         risk_level = "HIGH"
-    elif collision_pct >= 25.0:
+    elif calibrated_pct >= 25.0:
         risk_level = "MODERATE"
     else:
         risk_level = "LOW"
 
     return {
-        "collision_probability_pct": collision_pct,
+        "physics_baseline_pct": physics_baseline_pct,
+        "calibrated_risk_pct": calibrated_pct,
+        "lgbm_calibration_delta_pct": calibration_delta_pct,
+        "collision_probability_pct": calibrated_pct,
         "risk_level": risk_level,
         "ttc_seconds": round(ttc_s, 2),
+        "ttc_kinematic_seconds": round(ttc_kinematic_s, 2),
+        "ttc_bbox_seconds": round(ttc_bbox_s, 2),
+        "bbox_expansion_rate_per_s": round(eff_exp_rate, 3),
+        "pure_braking_distance_m": round(pure_braking_dist_m, 1),
         "stopping_distance_m": round(stopping_dist_m, 1),
         "distance_to_lead_m": round(dist, 1),
         "braking_margin_m": round(braking_margin_m, 1),
         "road_friction_mu": round(mu, 2),
         "reaction_time_s": round(t_react, 2),
         "ml_backend": ml_backend,
+        "training_data_note": "Synthetic physics calibration dataset",
         "weather_source": _optional_live_weather_note(lat, lon),
         "vision": frame_info,
     }

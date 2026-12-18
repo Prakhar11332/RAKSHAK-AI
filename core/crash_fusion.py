@@ -181,15 +181,19 @@ def parse_imu_csv(csv_path: str) -> Dict[str, Any]:
 
     immobile_samples = sum(1 for s in speeds[len(speeds) // 2 :] if s < 2.5)
     post_crash_immobile_s = immobile_samples * dt * 8.0  # scaled window for scenario horizon
+    peak_val = float(np.max(total_g))
+    high_g_samples = int(np.sum(total_g > max(1.5, 0.5 * peak_val)))
+    impact_duration_ms = round(high_g_samples * dt * 1000.0, 1)
 
     return {
-        "peak_g": round(float(np.max(total_g)), 2),
+        "peak_g": round(peak_val, 2),
         "planar_peak_g": round(float(np.max(planar_g)), 2),
         "delta_v_kmh": round(delta_v, 1),
         "roll_deg": round(min(180.0, roll_deg), 1),
         "pitch_deg": round(min(90.0, pitch_deg), 1),
         "post_crash_immobile_s": round(post_crash_immobile_s, 1),
-        "airbag_trigger": bool(np.max(planar_g) > 7.5),
+        "impact_duration_ms": impact_duration_ms,
+        "airbag_trigger": bool(np.max(planar_g) > 7.5 and delta_v >= 15.0),
     }
 
 
@@ -214,6 +218,7 @@ def evaluate_crash_fusion(
     delta_v_kmh = float(imu.get("delta_v_kmh", 0.0))
     roll_deg = float(imu.get("roll_deg", 0.0))
     immobile_s = float(imu.get("post_crash_immobile_s", 0.0))
+    impact_duration_ms = float(imu.get("impact_duration_ms", 90.0))
     airbag_trigger = bool(imu.get("airbag_trigger", False))
 
     audio_feat = extract_audio_features(audio_path)
@@ -256,7 +261,7 @@ def evaluate_crash_fusion(
     )
     imu_crash_prob = 1.0 / (1.0 + math.exp(-max(-15.0, min(15.0, imu_logit))))
 
-    # Speed-breaker & near-miss anti-false-alarm guard
+    # Speed-breaker & phone-drop anti-false-alarm guards
     is_speed_breaker_signature = (
         peak_g < 4.5
         and delta_v_kmh < 10.0
@@ -264,6 +269,16 @@ def evaluate_crash_fusion(
         and immobile_s < 2.0
         and not airbag_trigger
         and audio_feat.get("low_freq_thud_ratio", 0.0) > 0.35
+    )
+
+    # Phone drop: sharp transient high-G spike (>=4.5g) without vehicle delta-v or immobility
+    is_phone_drop_signature = (
+        not is_speed_breaker_signature
+        and not airbag_trigger
+        and peak_g >= 4.5
+        and delta_v_kmh < 6.0
+        and immobile_s < 2.0
+        and (impact_duration_ms <= 40.0 or pre_crash_prob_pct < 45.0)
     )
 
     # Multimodal adaptive fusion weights
@@ -283,16 +298,19 @@ def evaluate_crash_fusion(
 
     fused_prob = w_imu * imu_crash_prob + w_audio * audio_crash_prob + w_vision * vision_prob
 
-    if is_speed_breaker_signature:
-        fused_prob = min(fused_prob, 0.22)
+    if is_speed_breaker_signature or is_phone_drop_signature:
+        fused_prob = min(fused_prob, 0.20)
 
     confirmed = bool(
         (fused_prob >= 0.62 or (imu_crash_prob >= 0.80 and audio_crash_prob >= 0.55) or airbag_trigger)
         and not is_speed_breaker_signature
+        and not is_phone_drop_signature
     )
 
     if confirmed:
         classification = "CONFIRMED_CRASH"
+    elif is_phone_drop_signature:
+        classification = "FALSE_ALARM_PHONE_DROP"
     elif is_speed_breaker_signature:
         classification = "FALSE_ALARM_SPEED_BREAKER"
     elif pre_crash_prob_pct >= 55.0 and peak_g < 3.5:
@@ -309,11 +327,13 @@ def evaluate_crash_fusion(
         "fusion_mode": fusion_mode,
         "audio_backend": audio_backend,
         "speed_breaker_filtered": is_speed_breaker_signature,
+        "phone_drop_filtered": is_phone_drop_signature,
         "imu_summary": {
             "peak_g": peak_g,
             "delta_v_kmh": delta_v_kmh,
             "roll_deg": roll_deg,
             "post_crash_immobile_s": immobile_s,
+            "impact_duration_ms": impact_duration_ms,
             "airbag_trigger": airbag_trigger,
         },
         "audio_features": audio_feat,

@@ -118,6 +118,7 @@ def estimate_visual_bleeding_and_respiration(
         "hemorrhage_grade": hemorrhage_grade,
         "respiratory_rate_bpm": bpm,
         "respiratory_status": resp_status,
+        "disclaimer": "Demonstration only, not medical advice.",
     }
 
 
@@ -200,6 +201,7 @@ def run_bystander_triage(
         "active_bleeding": has_bleeding,
         "visual_assessment": visual,
         "abcde_steps": steps,
+        "medical_disclaimer": "Demonstration only, not medical advice. Always call 108 / qualified medical personnel.",
         "english_dispatcher_summary": (
             f"Acuity={triage_acuity}, AVPU={'U' if is_unconscious else 'A'}, "
             f"Resp={breathing_rate_bpm} bpm ({visual['respiratory_status']}), "

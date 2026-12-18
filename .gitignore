@@ -1,0 +1,25 @@
+# Virtual environments & Python caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Frontend build & dependencies
+frontend/node_modules/
+frontend/dist/
+
+# Environment & secrets
+.env
+*.pem
+*.key
+
+# Generated sample assets & local model weights
+data/generated/
+*.pt
+*.graphml
+evaluation/failure_mode_metrics.json
+
+# OS files
+.DS_Store

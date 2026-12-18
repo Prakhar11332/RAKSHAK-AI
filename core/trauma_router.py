@@ -270,6 +270,57 @@ def compute_hospital_readiness(
     return max(0.0, min(100.0, score)), notes
 
 
+def _load_or_fetch_osmnx_graph(weather: str, use_live_osm: bool) -> Optional[Tuple[Any, Dict[str, Dict[str, Any]]]]:
+    """
+    Save the OSMnx graph to data/nh16_bhubaneswar.graphml on first Overpass success,
+    and load from that cache whenever Overpass fails or is offline.
+    """
+    if not (HAS_OSMNX and HAS_NX):
+        return None
+
+    live_g = None
+    if use_live_osm:
+        try:
+            live_g = ox.graph_from_point((20.2961, 85.8245), dist=10000, network_type="drive")
+            GRAPHML_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            ox.save_graphml(live_g, GRAPHML_CACHE_PATH)
+        except Exception:
+            live_g = None
+
+    if live_g is None and GRAPHML_CACHE_PATH.exists():
+        try:
+            live_g = ox.load_graphml(GRAPHML_CACHE_PATH)
+        except Exception:
+            live_g = None
+
+    if live_g is None:
+        return None
+
+    speed_factor = WEATHER_SPEED_FACTOR.get(weather, 1.0)
+    nodes_meta: Dict[str, Dict[str, Any]] = {}
+    for nid, data in live_g.nodes(data=True):
+        nodes_meta[nid] = {
+            "y": float(data.get("y", 20.2961)),
+            "x": float(data.get("x", 85.8245)),
+            "label": str(data.get("name", f"OSM Node {nid}")),
+        }
+
+    for _, _, _, edata in live_g.edges(keys=True, data=True):
+        length_m = float(edata.get("length", 50.0))
+        raw_spd = edata.get("maxspeed", 50.0)
+        if isinstance(raw_spd, list):
+            raw_spd = raw_spd[0]
+        try:
+            maxspeed = float(str(raw_spd).split()[0])
+        except Exception:
+            maxspeed = 50.0
+        eff_mps = max(4.0, (maxspeed * speed_factor) / 3.6)
+        edata["length"] = length_m
+        edata["travel_time"] = length_m / eff_mps
+
+    return live_g, nodes_meta
+
+
 def route_ambulance_to_hospital(
     crash_lat: float,
     crash_lon: float,
@@ -285,19 +336,14 @@ def route_ambulance_to_hospital(
     Rank all NH-16 Bhubaneswar hospitals using Multi-Objective A* combining
     ambulance ETA (with weather speed penalty) and Trauma Readiness Score.
     """
-    routing_backend = "osmnx_networkx_astar" if (HAS_NX and HAS_OSMNX) else (
-        "networkx_astar_nh16_graph" if HAS_NX else "offline_astar_nh16_graph"
-    )
+    osm_loaded = _load_or_fetch_osmnx_graph(weather=weather, use_live_osm=use_live_osm)
+    if osm_loaded is not None:
+        graph, nodes_meta = osm_loaded
+        routing_backend = "osmnx_cached_graphml_astar" if GRAPHML_CACHE_PATH.exists() else "osmnx_live_astar"
+    else:
+        graph, nodes_meta = _build_offline_nh16_graph(weather=weather)
+        routing_backend = "networkx_astar_nh16_graph" if HAS_NX else "offline_astar_nh16_graph"
 
-    # Optionally attempt live OSMnx Overpass fetch if explicitly asked and cached missing
-    if use_live_osm and HAS_OSMNX and HAS_NX and not GRAPHML_CACHE_PATH.exists():
-        try:
-            live_g = ox.graph_from_point((20.2961, 85.8245), dist=10000, network_type="drive")
-            ox.save_graphml(live_g, GRAPHML_CACHE_PATH)
-        except Exception:
-            pass
-
-    graph, nodes_meta = _build_offline_nh16_graph(weather=weather)
     start_node = _nearest_node(nodes_meta, crash_lat, crash_lon)
     hospitals = load_hospitals(overrides=hospital_overrides)
 
@@ -307,10 +353,22 @@ def route_ambulance_to_hospital(
     ranked: List[Dict[str, Any]] = []
     for hosp in hospitals:
         hosp_node = _nearest_node(nodes_meta, float(hosp["lat"]), float(hosp["lon"]))
-        path_nodes, dist_m, travel_s = _astar_route(graph, nodes_meta, start_node, hosp_node, weather)
+        try:
+            path_nodes, dist_m, travel_s = _astar_route(graph, nodes_meta, start_node, hosp_node, weather)
+        except Exception:
+            # Graceful fallback to built-in NH-16 corridor graph if cached OSMnx component is disconnected
+            fb_graph, fb_meta = _build_offline_nh16_graph(weather=weather)
+            fb_start = _nearest_node(fb_meta, crash_lat, crash_lon)
+            fb_hosp = _nearest_node(fb_meta, float(hosp["lat"]), float(hosp["lon"]))
+            path_nodes, dist_m, travel_s = _astar_route(fb_graph, fb_meta, fb_start, fb_hosp, weather)
+            nodes_meta_use = fb_meta
+            start_node_use = fb_start
+        else:
+            nodes_meta_use = nodes_meta
+            start_node_use = start_node
 
         # Add last-mile connector from crash GPS to nearest graph node
-        access_m = haversine_m(crash_lat, crash_lon, nodes_meta[start_node]["y"], nodes_meta[start_node]["x"])
+        access_m = haversine_m(crash_lat, crash_lon, nodes_meta_use[start_node_use]["y"], nodes_meta_use[start_node_use]["x"])
         total_dist_km = (dist_m + access_m) / 1000.0
         eta_min = (travel_s / 60.0) + (access_m / 600.0) + 1.2  # +1.2 min 108 scene loading buffer
 
@@ -329,8 +387,8 @@ def route_ambulance_to_hospital(
         route_coords: List[List[float]] = [[crash_lat, crash_lon]]
         checkpoints: List[str] = []
         for nid in path_nodes:
-            route_coords.append([nodes_meta[nid]["y"], nodes_meta[nid]["x"]])
-            checkpoints.append(nodes_meta[nid]["label"])
+            route_coords.append([nodes_meta_use[nid]["y"], nodes_meta_use[nid]["x"]])
+            checkpoints.append(nodes_meta_use[nid]["label"])
         route_coords.append([float(hosp["lat"]), float(hosp["lon"])])
 
         ranked.append(
